@@ -1,5 +1,6 @@
 //! The host publishes the canonical value only after an atomic successful write.
 use edit_session::EditSession;
+use std::io::{self, BufRead, Write};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Settings {
@@ -89,7 +90,59 @@ impl Form {
         self.draft.cancel();
     }
 }
-fn main() -> Result<(), &'static str> {
+/// Keep the saved settings visible while the user edits a separate draft.
+fn interactive(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    let mut host = Host::new();
+    let mut form = None;
+    let mut lines = input.lines();
+    loop {
+        writeln!(
+            output,
+            "Saved increment={} icon={}",
+            host.saved.increment, host.saved.icon
+        )?;
+        if let Some(Form {
+            raw_increment,
+            raw_icon,
+            ..
+        }) = &form
+        {
+            writeln!(output, "Draft increment={raw_increment} icon={raw_icon}")?;
+            write!(output, "set <increment> <icon> | save | cancel > ")?;
+        } else {
+            write!(output, "edit | quit > ")?;
+        }
+        output.flush()?;
+        let Some(line) = lines.next().transpose()? else {
+            return Ok(());
+        };
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match (form.as_mut(), fields.as_slice()) {
+            (None, ["edit"]) => form = Some(Form::open(&host)),
+            (None, ["quit"]) => return Ok(()),
+            (Some(draft), ["set", number, icon]) => {
+                if let Err(message) = draft.edit(number, icon) {
+                    writeln!(output, "{message}")?;
+                }
+            }
+            (Some(draft), ["save"]) => match draft.save(&mut host) {
+                Ok(()) => form = None,
+                Err(message) => writeln!(output, "{message}")?,
+            },
+            (Some(_), ["cancel"]) => {
+                if let Some(draft) = form.take() {
+                    draft.cancel();
+                }
+            }
+            _ => writeln!(output, "Choose one of the commands shown above.")?,
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--interactive") {
+        return Ok(interactive(io::stdin().lock(), io::stdout().lock())?);
+    }
     let mut host = Host::new();
     let mut form = Form::open(&host);
     form.edit("500", ">")?;
@@ -103,6 +156,18 @@ fn main() -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interactive_cancel_and_save_show_the_persisted_value() -> io::Result<()> {
+        let keys = b"edit\nset 90 +\ncancel\nedit\nset bad >\nsave\nset 500 +\nsave\nquit\n";
+        let mut transcript = Vec::new();
+        interactive(&keys[..], &mut transcript)?;
+        let text = String::from_utf8_lossy(&transcript);
+        assert!(text.contains("Draft increment=90 icon=+"));
+        assert!(!text.contains("Saved increment=90"));
+        assert!(text.contains("invalid or stale draft"));
+        assert!(text.contains("Saved increment=100 icon=+"));
+        Ok(())
+    }
     #[test]
     fn normalization_reloads_fields_and_saved_snapshot() {
         let mut host = Host::new();

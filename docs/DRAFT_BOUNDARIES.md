@@ -40,8 +40,14 @@ addresses the application; this example is not a competing patch.
 
 ```sh
 cargo run --locked --example canonical_save
+cargo run --locked --example canonical_save -- --interactive
 cargo test --locked --example canonical_save
 ```
+
+In the terminal form, enter `edit`, then `set 90 +`. The saved fields still show
+`10` and `>`. Enter `cancel` to discard that draft. Open it again with `edit`,
+enter `set 500 +`, then `save`. The host clamps the increment to 100. The saved
+fields and the next draft both show `100` and `+`. Enter `quit` from the saved view.
 
 The [example](../examples/canonical_save.rs) keeps raw fields until the host accepts
 the write. On success it reloads the canonical value: entering `500` produces a
